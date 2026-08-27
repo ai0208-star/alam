@@ -1,0 +1,1100 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>약쏙 (Pill Alarm) - 시니어 대화면 약 복용 알람</title>
+  
+  <!-- PWA Manifest & Meta Tags -->
+  <link rel="manifest" href="./manifest.json">
+  <meta name="theme-color" content="#1e293b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="약쏙">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='128' fill='%232563eb'/%3E%3Cpath d='M352 160L160 352' stroke='%23ffffff' stroke-width='48' stroke-linecap='round'/%3E%3Ccircle cx='210' cy='210' r='55' fill='%23f97316'/%3E%3Ccircle cx='302' cy='302' r='55' fill='%2310b981'/%3E%3C/svg%3E">
+
+  <!-- Pretendard Font for High Legibility -->
+  <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Pretendard', '-apple-system', 'BlinkMacSystemFont', 'system-ui', 'Roboto', 'sans-serif'],
+          },
+          colors: {
+            brand: {
+              50: '#eff6ff',
+              100: '#dbeafe',
+              500: '#3b82f6',
+              600: '#2563eb',
+              700: '#1d4ed8',
+            }
+          },
+          keyframes: {
+            pulseUrgent: {
+              '0%, 100%': { transform: 'scale(1)', opacity: '1' },
+              '50%': { transform: 'scale(1.04)', opacity: '0.92' },
+            },
+            ringBell: {
+              '0%, 100%': { transform: 'rotate(0deg)' },
+              '20%, 60%': { transform: 'rotate(-20deg)' },
+              '40%, 80%': { transform: 'rotate(20deg)' },
+            },
+            blinkSlow: {
+              '0%, 100%': { opacity: '1' },
+              '50%': { opacity: '0.3' },
+            }
+          },
+          animation: {
+            urgent: 'pulseUrgent 1.3s infinite ease-in-out',
+            bell: 'ringBell 0.85s infinite ease-in-out',
+            blinking: 'blinkSlow 0.9s infinite ease-in-out',
+          }
+        }
+      }
+    }
+  </script>
+
+  <!-- React 18 & Babel Standalone -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    * {
+      -webkit-tap-highlight-color: transparent;
+      box-sizing: border-box;
+    }
+    body {
+      font-family: 'Pretendard', sans-serif;
+      background-color: #020617;
+      color: #ffffff;
+      overflow-x: hidden;
+      margin: 0;
+      padding: 0;
+    }
+    /* 9:16 Aspect Ratio Container */
+    .mobile-frame-container {
+      width: 100%;
+      max-width: 480px;
+      height: 100dvh;
+      max-height: 960px;
+      aspect-ratio: 9 / 16;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      background-color: #090e1a;
+      box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.9), 0 0 0 2px rgba(255, 255, 255, 0.12);
+    }
+    @media (max-width: 640px) {
+      .mobile-frame-container {
+        max-width: 100vw;
+        max-height: 100dvh;
+        height: 100dvh;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        border: none !important;
+      }
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(255, 255, 255, 0.05);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.3);
+      border-radius: 999px;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 min-h-screen flex items-center justify-center p-0 sm:p-4 select-none">
+
+  <div id="root" class="w-full flex justify-center items-center"></div>
+
+  <!-- React Application Script -->
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useMemo } = React;
+
+    // --- Web Audio API Ringtone Synthesizer ---
+    class AudioAlarmManager {
+      constructor() {
+        this.audioCtx = null;
+        this.isPlaying = false;
+        this.timer = null;
+      }
+
+      initContext() {
+        if (!this.audioCtx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) {
+            this.audioCtx = new AudioContext();
+          }
+        }
+        if (this.audioCtx && this.audioCtx.state === 'suspended') {
+          this.audioCtx.resume();
+        }
+      }
+
+      playChimeSequence() {
+        if (!this.audioCtx) return;
+        const now = this.audioCtx.currentTime;
+
+        // Bright, melodious multi-tone chime (Senior friendly high audibility frequencies: E5, G5, B5, E6)
+        const notes = [
+          { freq: 659.25, time: 0.0, dur: 0.22 },   // E5
+          { freq: 783.99, time: 0.18, dur: 0.22 },  // G5
+          { freq: 987.77, time: 0.36, dur: 0.26 },  // B5
+          { freq: 1318.51, time: 0.54, dur: 0.45 }, // E6
+          { freq: 987.77, time: 0.85, dur: 0.20 },  // B5
+          { freq: 1318.51, time: 1.05, dur: 0.60 }, // E6
+        ];
+
+        notes.forEach(({ freq, time, dur }) => {
+          const osc = this.audioCtx.createOscillator();
+          const gain = this.audioCtx.createGain();
+
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freq, now + time);
+
+          gain.gain.setValueAtTime(0.001, now + time);
+          gain.gain.exponentialRampToValueAtTime(0.45, now + time + 0.04);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + time + dur);
+
+          osc.connect(gain);
+          gain.connect(this.audioCtx.destination);
+
+          osc.start(now + time);
+          osc.stop(now + time + dur + 0.05);
+        });
+      }
+
+      startAlarm() {
+        this.initContext();
+        if (this.isPlaying) return;
+        this.isPlaying = true;
+        this.playChimeSequence();
+
+        this.timer = setInterval(() => {
+          if (this.isPlaying) {
+            this.playChimeSequence();
+          }
+        }, 2000);
+      }
+
+      stopAlarm() {
+        this.isPlaying = false;
+        if (this.timer) {
+          clearInterval(this.timer);
+          this.timer = null;
+        }
+      }
+
+      playClickSound() {
+        this.initContext();
+        if (!this.audioCtx) return;
+        const now = this.audioCtx.currentTime;
+        const osc = this.audioCtx.createOscillator();
+        const gain = this.audioCtx.createGain();
+
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(800, now);
+        osc.frequency.exponentialRampToValueAtTime(400, now + 0.08);
+
+        gain.gain.setValueAtTime(0.2, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+
+        osc.connect(gain);
+        gain.connect(this.audioCtx.destination);
+
+        osc.start(now);
+        osc.stop(now + 0.08);
+      }
+    }
+
+    const alarmAudio = new AudioAlarmManager();
+
+    // High Contrast Theme Color Styles (Large, bold, uncluttered)
+    const THEME_STYLES = {
+      orange: {
+        id: 'orange',
+        name: '오렌지 (아침)',
+        border: 'border-amber-500',
+        bg: 'bg-gradient-to-b from-amber-950/70 to-slate-900',
+        badge: 'bg-amber-500 text-slate-950',
+        textAccent: 'text-amber-300',
+        btnActive: 'bg-amber-500 hover:bg-amber-400 text-slate-950',
+      },
+      teal: {
+        id: 'teal',
+        name: '에메랄드 (점심)',
+        border: 'border-emerald-500',
+        bg: 'bg-gradient-to-b from-emerald-950/70 to-slate-900',
+        badge: 'bg-emerald-500 text-slate-950',
+        textAccent: 'text-emerald-300',
+        btnActive: 'bg-emerald-500 hover:bg-emerald-400 text-slate-950',
+      },
+      indigo: {
+        id: 'indigo',
+        name: '블루/인디고 (저녁)',
+        border: 'border-blue-500',
+        bg: 'bg-gradient-to-b from-blue-950/70 to-slate-900',
+        badge: 'bg-blue-500 text-white',
+        textAccent: 'text-blue-300',
+        btnActive: 'bg-blue-500 hover:bg-blue-400 text-white',
+      },
+      purple: {
+        id: 'purple',
+        name: '퍼플 (취침 전)',
+        border: 'border-purple-500',
+        bg: 'bg-gradient-to-b from-purple-950/70 to-slate-900',
+        badge: 'bg-purple-500 text-white',
+        textAccent: 'text-purple-300',
+        btnActive: 'bg-purple-500 hover:bg-purple-400 text-white',
+      }
+    };
+
+    // Default Initial Schedule Preset
+    const INITIAL_SCHEDULES = [
+      {
+        id: 'morning',
+        period: '아침',
+        icon: '🌅',
+        theme: 'orange',
+        time: '08:30',
+        medicines: [
+          { name: '혈압약', dose: '1정' },
+          { name: '종합 비타민', dose: '1캡슐' }
+        ],
+        instruction: '아침 식사 후 30분 미온수와 복용',
+        enabled: true,
+        takenToday: false,
+        takenAt: null
+      },
+      {
+        id: 'lunch',
+        period: '점심',
+        icon: '☀️',
+        theme: 'teal',
+        time: '13:00',
+        medicines: [
+          { name: '소화 효소제', dose: '1포' },
+          { name: '루테인 눈 영양제', dose: '1캡슐' }
+        ],
+        instruction: '점심 식사 직후 충분한 물과 복용',
+        enabled: true,
+        takenToday: false,
+        takenAt: null
+      },
+      {
+        id: 'dinner',
+        period: '저녁',
+        icon: '🌙',
+        theme: 'indigo',
+        time: '19:30',
+        medicines: [
+          { name: '당뇨 조절약', dose: '1정' },
+          { name: '오메가 3', dose: '1캡슐' },
+          { name: '칼슘 & 마그네슘', dose: '1정' }
+        ],
+        instruction: '저녁 식사 후 30분 이내 복용',
+        enabled: true,
+        takenToday: false,
+        takenAt: null
+      }
+    ];
+
+    function App() {
+      // Time & Date
+      const [now, setNow] = useState(new Date());
+
+      // Schedules
+      const [schedules, setSchedules] = useState(() => {
+        try {
+          const saved = localStorage.getItem('pill_alarm_schedules_v4');
+          if (saved) return JSON.parse(saved);
+        } catch (e) {
+          console.error(e);
+        }
+        return INITIAL_SCHEDULES;
+      });
+
+      // Battery States
+      const [batteryLevel, setBatteryLevel] = useState(88);
+      const [isCharging, setIsCharging] = useState(false);
+      const [manualBatteryControl, setManualBatteryControl] = useState(false);
+
+      // Active Alarm Trigger State
+      const [activeAlarm, setActiveAlarm] = useState(null);
+      const [isSnoozed, setIsSnoozed] = useState(false);
+      const lastTriggeredMinuteRef = useRef('');
+
+      // UI Modals
+      const [editingSchedule, setEditingSchedule] = useState(null);
+      const [isCreatingNew, setIsCreatingNew] = useState(false);
+      const [showSettingsModal, setShowSettingsModal] = useState(false);
+
+      // Save Schedules
+      useEffect(() => {
+        try {
+          localStorage.setItem('pill_alarm_schedules_v4', JSON.stringify(schedules));
+        } catch (e) {
+          console.error(e);
+        }
+      }, [schedules]);
+
+      // Clock Timer (1s)
+      useEffect(() => {
+        const timer = setInterval(() => setNow(new Date()), 1000);
+        return () => clearInterval(timer);
+      }, []);
+
+      // Register PWA Service Worker
+      useEffect(() => {
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.register('./sw.js').catch(() => {});
+        }
+      }, []);
+
+      // Battery API
+      useEffect(() => {
+        const updateBattery = (batt) => {
+          if (!manualBatteryControl) {
+            setBatteryLevel(Math.round(batt.level * 100));
+            setIsCharging(batt.charging);
+          }
+        };
+
+        if ('getBattery' in navigator) {
+          navigator.getBattery().then((batt) => {
+            updateBattery(batt);
+            batt.addEventListener('levelchange', () => updateBattery(batt));
+            batt.addEventListener('chargingchange', () => updateBattery(batt));
+          }).catch(() => {});
+        }
+      }, [manualBatteryControl]);
+
+      // Alarm Checker
+      useEffect(() => {
+        const currentHours = String(now.getHours()).padStart(2, '0');
+        const currentMinutes = String(now.getMinutes()).padStart(2, '0');
+        const currentSeconds = now.getSeconds();
+        const currentHM = `${currentHours}:${currentMinutes}`;
+
+        if (currentSeconds === 0 && lastTriggeredMinuteRef.current !== currentHM) {
+          const match = schedules.find(s => s.enabled && s.time === currentHM && !s.takenToday);
+          if (match && !activeAlarm) {
+            lastTriggeredMinuteRef.current = currentHM;
+            triggerAlarm(match);
+          }
+        }
+      }, [now, schedules, activeAlarm]);
+
+      const triggerAlarm = (schedule) => {
+        setActiveAlarm(schedule);
+        alarmAudio.startAlarm();
+      };
+
+      const handleStopAlarmSoundOnly = () => {
+        alarmAudio.stopAlarm();
+        alarmAudio.playClickSound();
+        setActiveAlarm(null);
+      };
+
+      const handleCompleteMedication = (scheduleId) => {
+        alarmAudio.stopAlarm();
+        alarmAudio.playClickSound();
+        const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+        setSchedules(prev => prev.map(s => {
+          if (s.id === scheduleId) {
+            return { ...s, takenToday: true, takenAt: timeStr };
+          }
+          return s;
+        }));
+
+        if (activeAlarm && activeAlarm.id === scheduleId) {
+          setActiveAlarm(null);
+        }
+      };
+
+      const handleToggleTaken = (scheduleId) => {
+        alarmAudio.playClickSound();
+        const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+        setSchedules(prev => prev.map(s => {
+          if (s.id === scheduleId) {
+            const nextTaken = !s.takenToday;
+            return {
+              ...s,
+              takenToday: nextTaken,
+              takenAt: nextTaken ? timeStr : null
+            };
+          }
+          return s;
+        }));
+      };
+
+      const handleSnoozeAlarm = () => {
+        if (!activeAlarm) return;
+        alarmAudio.stopAlarm();
+        alarmAudio.playClickSound();
+
+        const currentTarget = activeAlarm;
+        setActiveAlarm(null);
+        setIsSnoozed(true);
+
+        setTimeout(() => {
+          setIsSnoozed(false);
+          triggerAlarm(currentTarget);
+        }, 5 * 60 * 1000);
+      };
+
+      // Formatted Date (Large & Clear)
+      const formattedDate = useMemo(() => {
+        const month = now.getMonth() + 1;
+        const date = now.getDate();
+        const days = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
+        const day = days[now.getDay()];
+        return `${month}월 ${date}일 (${day})`;
+      }, [now]);
+
+      // Clock (1.5x Larger)
+      const timeDisplay = useMemo(() => {
+        const hours = now.getHours();
+        const minutes = String(now.getMinutes()).padStart(2, '0');
+        const seconds = String(now.getSeconds()).padStart(2, '0');
+        const isPM = hours >= 12;
+        const ampm = isPM ? '오후' : '오전';
+        const displayHour = String(hours > 12 ? hours - 12 : hours === 0 ? 12 : hours).padStart(2, '0');
+
+        return {
+          ampm,
+          hourMin: `${displayHour}:${minutes}`,
+          seconds,
+          full24: `${String(hours).padStart(2, '0')}:${minutes}:${seconds}`
+        };
+      }, [now]);
+
+      // Battery Visual
+      const batteryVisual = useMemo(() => {
+        if (batteryLevel >= 60) {
+          return {
+            color: 'text-emerald-400',
+            bg: 'bg-emerald-500',
+            label: '충분'
+          };
+        } else if (batteryLevel >= 20) {
+          return {
+            color: 'text-amber-400',
+            bg: 'bg-amber-500',
+            label: '보통'
+          };
+        } else {
+          return {
+            color: 'text-red-400 animate-blinking',
+            bg: 'bg-red-500',
+            label: '충전필요'
+          };
+        }
+      }, [batteryLevel]);
+
+      // Save Edited or New Schedule Card
+      const handleSaveScheduleCard = (updated) => {
+        alarmAudio.playClickSound();
+        if (isCreatingNew) {
+          setSchedules(prev => [...prev, { ...updated, id: 'custom_' + Date.now(), takenToday: false, takenAt: null }]);
+        } else {
+          setSchedules(prev => prev.map(s => s.id === updated.id ? updated : s));
+        }
+        setEditingSchedule(null);
+        setIsCreatingNew(false);
+      };
+
+      // Delete Schedule Card
+      const handleDeleteScheduleCard = (id) => {
+        alarmAudio.playClickSound();
+        if (confirm('이 약 일정을 삭제하시겠습니까?')) {
+          setSchedules(prev => prev.filter(s => s.id !== id));
+          setEditingSchedule(null);
+          setIsCreatingNew(false);
+        }
+      };
+
+      return (
+        <div 
+          onClick={() => alarmAudio.initContext()}
+          className="flex flex-col items-center justify-center w-full min-h-screen py-0 sm:py-4"
+        >
+          {/* Main 9:16 Frame */}
+          <div className="mobile-frame-container rounded-3xl overflow-hidden border border-slate-700/60">
+            
+            {/* =========================================================================
+                1. TOP HEADER: HUGE CLOCK & BATTERY (1.5x LARGER TEXT & CONCISE LAYOUT)
+               ========================================================================= */}
+            <header className="pt-5 pb-4 px-5 bg-gradient-to-b from-slate-900 to-[#0c1322] border-b-2 border-slate-800">
+              
+              {/* Date & Settings Row */}
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-xl sm:text-2xl font-black text-slate-300">
+                  📅 {formattedDate}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button 
+                    onClick={() => {
+                      setEditingSchedule({
+                        id: '',
+                        period: '취침 전',
+                        icon: '🌜',
+                        theme: 'purple',
+                        time: '22:00',
+                        medicines: [{ name: '영양제', dose: '1정' }],
+                        instruction: '취침 전 따뜻한 물과 복용',
+                        enabled: true
+                      });
+                      setIsCreatingNew(true);
+                    }}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-base font-black rounded-xl shadow transition"
+                  >
+                    ➕ 추가
+                  </button>
+                  <button 
+                    onClick={() => setShowSettingsModal(true)}
+                    className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-base rounded-xl transition"
+                    title="설정"
+                  >
+                    ⚙️
+                  </button>
+                </div>
+              </div>
+
+              {/* Huge Clock (1.5x text size) */}
+              <div className="flex items-baseline justify-center gap-2.5 my-2">
+                <span className="text-2xl sm:text-3xl font-black text-blue-400">
+                  {timeDisplay.ampm}
+                </span>
+                <span className="font-mono text-6xl sm:text-7xl font-black text-white tracking-tight drop-shadow-[0_4px_16px_rgba(59,130,246,0.35)]">
+                  {timeDisplay.hourMin}
+                </span>
+                <span className="font-mono text-2xl sm:text-3xl font-extrabold text-slate-500">
+                  :{timeDisplay.seconds}
+                </span>
+              </div>
+
+              {/* Large Battery Display (1.5x text size) */}
+              <div className="mt-2 bg-slate-950 p-3 rounded-2xl border-2 border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  {/* Large Battery Icon Bar */}
+                  <div className="relative w-14 h-7 border-2 border-slate-300 rounded-lg p-0.5 flex items-center">
+                    <div 
+                      className={`h-full rounded-sm transition-all duration-500 ${batteryVisual.bg} ${batteryLevel < 20 ? 'animate-pulse' : ''}`}
+                      style={{ width: `${Math.max(10, batteryLevel)}%` }}
+                    ></div>
+                    <div className="absolute -right-2 top-2 w-1.5 h-3 bg-slate-300 rounded-r-sm"></div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-base text-slate-400 font-bold">배터리</span>
+                    <span className={`text-2xl sm:text-3xl font-black font-mono tracking-tight ${batteryVisual.color}`}>
+                      {batteryLevel}%
+                    </span>
+                    {isCharging && (
+                      <span className="text-base text-amber-400 font-extrabold animate-pulse">
+                        ⚡충전중
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {isSnoozed ? (
+                  <span className="text-sm font-black px-2.5 py-1 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/50 animate-pulse">
+                    ⏱️ 5분 스누즈
+                  </span>
+                ) : (
+                  <span className="text-sm font-black px-2.5 py-1 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                    🟢 알람 작동중
+                  </span>
+                )}
+              </div>
+            </header>
+
+            {/* =========================================================================
+                2. MEDICATION SCHEDULE CARDS (CONCISE & 1.5x LARGER TEXT)
+               ========================================================================= */}
+            <main className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+              {schedules.map((schedule) => {
+                const theme = THEME_STYLES[schedule.theme] || THEME_STYLES.orange;
+                const isTaken = schedule.takenToday;
+
+                return (
+                  <div 
+                    key={schedule.id}
+                    className={`rounded-3xl p-4 sm:p-5 border-2 transition-all duration-200 shadow-xl ${
+                      isTaken 
+                        ? 'bg-slate-900/60 border-slate-800 opacity-75' 
+                        : `${theme.bg} ${theme.border}`
+                    }`}
+                  >
+                    {/* Top Row: Period, Time, Test, Edit */}
+                    <div className="flex items-center justify-between pb-3 mb-3 border-b-2 border-slate-700/60">
+                      <div className="flex items-center gap-3">
+                        <span className="text-4xl sm:text-5xl">{schedule.icon}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-2xl sm:text-3xl font-black text-white">
+                            {schedule.period}
+                          </span>
+                          <span className={`text-base sm:text-lg font-black px-2.5 py-0.5 rounded-xl ${theme.badge}`}>
+                            {schedule.time}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button 
+                          onClick={() => triggerAlarm(schedule)}
+                          className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-black rounded-xl border border-slate-600 transition flex items-center gap-1"
+                          title="알람 즉시 테스트"
+                        >
+                          <span>🔔</span>
+                          <span>소리</span>
+                        </button>
+                        <button 
+                          onClick={() => {
+                            setEditingSchedule({ ...schedule });
+                            setIsCreatingNew(false);
+                          }}
+                          className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-base font-bold rounded-xl border border-slate-600 transition"
+                          title="수정"
+                        >
+                          ✏️
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Medicine List (1.5x font size, high visibility) */}
+                    <div className="space-y-2 mb-3">
+                      {schedule.medicines.map((med, idx) => (
+                        <div 
+                          key={idx}
+                          className="flex items-center justify-between bg-black/40 px-3.5 py-2.5 rounded-2xl border border-white/10"
+                        >
+                          <span className="text-xl sm:text-2xl font-black text-white">
+                            💊 {med.name}
+                          </span>
+                          <span className={`text-lg sm:text-xl font-black px-2.5 py-1 rounded-xl bg-black/50 ${theme.textAccent}`}>
+                            {med.dose}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Instruction Box (1.5x font size) */}
+                    <div className="bg-black/30 px-3.5 py-2.5 rounded-2xl border border-white/10 mb-4">
+                      <div className="text-base sm:text-lg font-black text-slate-200">
+                        👉 <span className="text-white font-extrabold">{schedule.instruction}</span>
+                      </div>
+                    </div>
+
+                    {/* Giant Action Button (Take / Undo) */}
+                    <button 
+                      onClick={() => handleToggleTaken(schedule.id)}
+                      className={`w-full py-4 px-4 rounded-2xl text-xl sm:text-2xl font-black flex items-center justify-center gap-2 shadow-xl transition active:scale-95 ${
+                        isTaken 
+                          ? 'bg-slate-800 text-emerald-400 border-2 border-emerald-500/50' 
+                          : `${theme.btnActive}`
+                      }`}
+                    >
+                      {isTaken ? (
+                        <>
+                          <span className="text-2xl">✓</span>
+                          <span>{schedule.takenAt} 복용 완료됨</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-2xl">✅</span>
+                          <span>지금 약 먹었습니다</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </main>
+
+            {/* Bottom Status Footer */}
+            <footer className="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between px-5 text-sm text-slate-400 font-bold">
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                <span>정상 작동 중</span>
+              </div>
+              <button 
+                onClick={() => {
+                  const target = schedules.find(s => !s.takenToday) || schedules[0];
+                  if (target) triggerAlarm(target);
+                }}
+                className="text-blue-400 hover:underline font-bold"
+              >
+                🔊 알람 시뮬레이션
+              </button>
+            </footer>
+          </div>
+
+          {/* =========================================================================
+              3. FULL-SCREEN ALARM POPUP (1.5x LARGER TEXT & HIGH CONTRAST)
+             ========================================================================= */}
+          {activeAlarm && (
+            <div className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-4">
+              <div className="w-full max-w-md bg-gradient-to-b from-red-950 via-slate-900 to-black border-4 border-red-500 rounded-3xl p-6 shadow-2xl animate-urgent text-center flex flex-col items-center">
+                
+                {/* Flashing Bell Icon */}
+                <div className="w-24 h-24 rounded-full bg-red-600/30 border-4 border-red-500 flex items-center justify-center mb-3 animate-bell">
+                  <span className="text-5xl">🔔</span>
+                </div>
+
+                <div className="px-4 py-1 bg-red-600 text-white font-black text-base rounded-full mb-2">
+                  약 복용 알람
+                </div>
+                
+                <h2 className="text-3xl sm:text-4xl font-black text-white mb-2">
+                  {activeAlarm.icon} {activeAlarm.period} 약 시간!
+                </h2>
+
+                {/* Medicine List */}
+                <div className="w-full bg-slate-950 rounded-2xl p-4 border-2 border-slate-800 text-left my-3 space-y-2">
+                  <div className="space-y-2">
+                    {activeAlarm.medicines.map((m, idx) => (
+                      <div key={idx} className="flex justify-between items-center bg-slate-900 px-3.5 py-2.5 rounded-xl border border-slate-700">
+                        <span className="text-xl sm:text-2xl font-black text-white">💊 {m.name}</span>
+                        <span className="text-lg sm:text-xl font-black text-amber-400">{m.dose}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="pt-2 border-t border-slate-800 text-base sm:text-lg font-black text-white">
+                    👉 {activeAlarm.instruction}
+                  </div>
+                </div>
+
+                {/* Big Action Buttons */}
+                <div className="w-full space-y-3 mt-2">
+                  <button 
+                    onClick={() => handleCompleteMedication(activeAlarm.id)}
+                    className="w-full py-4 px-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-2xl font-black rounded-2xl shadow-2xl flex items-center justify-center gap-2 transition active:scale-95"
+                  >
+                    <span>✅</span>
+                    <span>지금 약 복용 완료</span>
+                  </button>
+
+                  <button 
+                    onClick={handleSnoozeAlarm}
+                    className="w-full py-3.5 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xl font-black rounded-2xl shadow flex items-center justify-center gap-2 transition active:scale-95"
+                  >
+                    <span>⏱️</span>
+                    <span>5분 후 다시 알림</span>
+                  </button>
+
+                  <button 
+                    onClick={handleStopAlarmSoundOnly}
+                    className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 text-base font-bold rounded-xl"
+                  >
+                    🔇 소리 끄기
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =========================================================================
+              4. EDIT / ADD MODAL
+             ========================================================================= */}
+          {editingSchedule && (
+            <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="w-full max-w-md bg-slate-900 border-2 border-slate-700 rounded-3xl p-5 shadow-2xl flex flex-col max-h-[90vh] overflow-y-auto">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+                  <h3 className="text-2xl font-black text-white">
+                    {isCreatingNew ? '➕ 새 복용 시간 추가' : '✏️ 복용 시간 수정'}
+                  </h3>
+                  <button 
+                    onClick={() => {
+                      setEditingSchedule(null);
+                      setIsCreatingNew(false);
+                    }}
+                    className="p-1 text-slate-400 hover:text-white text-2xl font-bold"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="space-y-4 text-left">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-sm font-bold text-slate-300 mb-1">시간대 이름</label>
+                      <input 
+                        type="text" 
+                        value={editingSchedule.period}
+                        onChange={(e) => setEditingSchedule({ ...editingSchedule, period: e.target.value })}
+                        className="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-bold text-base focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-bold text-slate-300 mb-1">알람 시간</label>
+                      <input 
+                        type="time" 
+                        value={editingSchedule.time}
+                        onChange={(e) => setEditingSchedule({ ...editingSchedule, time: e.target.value })}
+                        className="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-bold text-base focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Icon */}
+                  <div>
+                    <label className="block text-sm font-bold text-slate-300 mb-1">아이콘</label>
+                    <div className="flex gap-2">
+                      {['🌅', '☀️', '🌙', '🌜', '💊', '🍵', '🍎'].map((icon) => (
+                        <button
+                          key={icon}
+                          type="button"
+                          onClick={() => setEditingSchedule({ ...editingSchedule, icon })}
+                          className={`p-2.5 text-2xl rounded-xl border-2 ${
+                            editingSchedule.icon === icon ? 'bg-blue-600 border-white' : 'bg-slate-950 border-slate-800'
+                          }`}
+                        >
+                          {icon}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Theme */}
+                  <div>
+                    <label className="block text-sm font-bold text-slate-300 mb-1">테마 색상</label>
+                    <div className="grid grid-cols-4 gap-2">
+                      {Object.keys(THEME_STYLES).map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setEditingSchedule({ ...editingSchedule, theme: key })}
+                          className={`px-2 py-2 text-sm font-bold rounded-xl border-2 ${
+                            editingSchedule.theme === key ? 'bg-slate-700 border-white text-white' : 'bg-slate-950 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {THEME_STYLES[key].name.split(' ')[0]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Medicines */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-sm font-bold text-slate-300">약 목록</label>
+                      <button 
+                        type="button"
+                        onClick={() => {
+                          const list = editingSchedule.medicines || [];
+                          setEditingSchedule({
+                            ...editingSchedule,
+                            medicines: [...list, { name: '', dose: '1정' }]
+                          });
+                        }}
+                        className="text-sm text-blue-400 font-bold"
+                      >
+                        + 약 추가
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      {(editingSchedule.medicines || []).map((med, idx) => (
+                        <div key={idx} className="flex gap-2 items-center">
+                          <input 
+                            type="text" 
+                            value={med.name}
+                            onChange={(e) => {
+                              const updated = [...editingSchedule.medicines];
+                              updated[idx].name = e.target.value;
+                              setEditingSchedule({ ...editingSchedule, medicines: updated });
+                            }}
+                            placeholder="약 이름"
+                            className="flex-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-base"
+                          />
+                          <input 
+                            type="text" 
+                            value={med.dose}
+                            onChange={(e) => {
+                              const updated = [...editingSchedule.medicines];
+                              updated[idx].dose = e.target.value;
+                              setEditingSchedule({ ...editingSchedule, medicines: updated });
+                            }}
+                            placeholder="용량"
+                            className="w-24 px-2 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-base text-center"
+                          />
+                          <button 
+                            type="button"
+                            onClick={() => {
+                              const updated = editingSchedule.medicines.filter((_, i) => i !== idx);
+                              setEditingSchedule({ ...editingSchedule, medicines: updated });
+                            }}
+                            className="p-2 text-red-400 text-xl font-bold"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Instruction */}
+                  <div>
+                    <label className="block text-sm font-bold text-slate-300 mb-1">복용 방법</label>
+                    <input 
+                      type="text" 
+                      value={editingSchedule.instruction}
+                      onChange={(e) => setEditingSchedule({ ...editingSchedule, instruction: e.target.value })}
+                      placeholder="예: 식후 30분 미온수와 복용"
+                      className="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white text-base"
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-6 pt-3 border-t border-slate-800 flex gap-2">
+                  {!isCreatingNew && (
+                    <button 
+                      type="button"
+                      onClick={() => handleDeleteScheduleCard(editingSchedule.id)}
+                      className="py-3 px-4 bg-red-950 hover:bg-red-900 border border-red-800 text-red-300 font-bold rounded-xl text-sm"
+                    >
+                      삭제
+                    </button>
+                  )}
+                  <button 
+                    type="button"
+                    onClick={() => {
+                      setEditingSchedule(null);
+                      setIsCreatingNew(false);
+                    }}
+                    className="flex-1 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl text-base"
+                  >
+                    취소
+                  </button>
+                  <button 
+                    type="button"
+                    onClick={() => handleSaveScheduleCard(editingSchedule)}
+                    className="flex-1 py-3 bg-blue-600 hover:bg-blue-500 text-white font-extrabold rounded-xl text-base shadow"
+                  >
+                    저장하기
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =========================================================================
+              5. SETTINGS & BATTERY SIMULATOR MODAL
+             ========================================================================= */}
+          {showSettingsModal && (
+            <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="w-full max-w-md bg-slate-900 border-2 border-slate-700 rounded-3xl p-5 shadow-2xl text-left space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <h3 className="text-2xl font-black text-white">⚙️ 앱 설정 & 배터리</h3>
+                  <button 
+                    onClick={() => setShowSettingsModal(false)}
+                    className="p-1 text-slate-400 hover:text-white text-2xl font-bold"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {/* Battery Simulator */}
+                <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-base font-bold text-white">🔋 배터리 수동 조절</span>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input 
+                        type="checkbox" 
+                        checked={manualBatteryControl}
+                        onChange={(e) => setManualBatteryControl(e.target.checked)}
+                        className="rounded accent-blue-600 w-4 h-4"
+                      />
+                      <span className="text-sm text-slate-300">수동 조절</span>
+                    </label>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-sm text-slate-300 font-mono font-bold">
+                      <span>잔량: {batteryLevel}%</span>
+                      <span>{batteryVisual.label}</span>
+                    </div>
+                    <input 
+                      type="range" 
+                      min="1" 
+                      max="100" 
+                      value={batteryLevel}
+                      onChange={(e) => {
+                        setManualBatteryControl(true);
+                        setBatteryLevel(Number(e.target.value));
+                      }}
+                      className="w-full accent-blue-500 h-3"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-sm text-slate-300 font-bold">충전기 연결</span>
+                    <button 
+                      onClick={() => {
+                        setManualBatteryControl(true);
+                        setIsCharging(c => !c);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-sm font-bold border transition ${
+                        isCharging ? 'bg-amber-500/20 text-amber-300 border-amber-500' : 'bg-slate-800 text-slate-400 border-slate-700'
+                      }`}
+                    >
+                      {isCharging ? '⚡ 충전 중' : '🔌 미충전'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Sound Test */}
+                <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 flex items-center justify-between">
+                  <span className="text-base font-bold text-white">🔔 알람 벨소리 테스트</span>
+                  <button 
+                    onClick={() => alarmAudio.playChimeSequence()}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold rounded-xl"
+                  >
+                    소리 듣기
+                  </button>
+                </div>
+
+                {/* Reset to Default */}
+                <button 
+                  onClick={() => {
+                    if (confirm('기본 일정으로 초기화하시겠습니까?')) {
+                      setSchedules(INITIAL_SCHEDULES);
+                      setShowSettingsModal(false);
+                    }
+                  }}
+                  className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-bold rounded-xl border border-slate-700 transition"
+                >
+                  🔄 기본 일정으로 초기화
+                </button>
+
+                <button 
+                  onClick={() => setShowSettingsModal(false)}
+                  className="w-full py-3.5 bg-blue-600 hover:bg-blue-500 text-white text-lg font-black rounded-2xl transition"
+                >
+                  닫기
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
